@@ -121,7 +121,18 @@ namespace
 	Matrix world_matrix(const Matrix& projection, const Pose& pose)
 	{
 		Matrix object = identity();
-		if (pose.tilt_angle != 0.0f)
+		const bool native_pose = pose.slope_index >= 0;
+		if (native_pose)
+		{
+			const auto ramp = phobos_ramp_rotation(pose.slope_index);
+			if (ramp.pitch != 0.0f)
+			{
+				rotate(object, 2, ramp.heading);
+				rotate(object, 0, ramp.pitch);
+				rotate(object, 2, -ramp.heading);
+			}
+		}
+		else if (pose.tilt_angle != 0.0f)
 		{
 			const float tilt = float(std::fmod(double(pose.tilt_angle), full_turn));
 			const float direction = float(std::fmod(double(pose.tilt_direction), full_turn));
@@ -135,7 +146,7 @@ namespace
 		if (pose.facing >= pose.facing_count - pose.facing_count / 4)
 			facing -= double(pose.facing_count);
 		rotate(object, 2, float(facing * (-full_turn / double(pose.facing_count))));
-		if (pose.fire_angle != 0)
+		if (!native_pose && pose.fire_angle != 0)
 			rotate(object, 1, float((pose.fire_angle % 256) * (-full_turn / 256.0)));
 
 		// The public offsets are local Forward/Left/Height in leptons.
@@ -147,7 +158,14 @@ namespace
 		object.m[3] = translation[0];
 		object.m[7] = translation[1];
 		object.m[11] = translation[2];
-		return multiply(projection, object);
+		auto world = multiply(projection, object);
+		if (native_pose)
+		{
+			const int fire_angle = phobos_fire_angle(pose.fire_angle);
+			if (fire_angle != 0)
+				rotate(world, 1, float(fire_angle * (-full_turn / 256.0)));
+		}
+		return world;
 	}
 
 	Matrix hva_transform(const hvafile& hva, size_t section, float translation_scale)

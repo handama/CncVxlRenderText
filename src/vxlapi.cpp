@@ -1,4 +1,5 @@
 #include <vxlapi.h>
+#include "yr_voxel.h"
 
 namespace
 {
@@ -183,6 +184,14 @@ extern "C"
 		if (voxel_shadow_index != index && CncImgCurrentVXL)
 			CncImgCurrentVXL->clear_frames();
 		voxel_shadow_index = index;
+	}
+
+	bool WINAPI CncImgYRPrepareVXLCache(unsigned int nFacing, int F, int L, int H, int fireAngle, bool VanillaShadow, int slopeIndex)
+	{
+		if (slopeIndex < 0 || slopeIndex >= thomas::yr_voxel::slope_count)
+			return false;
+		return CncImgCurrentVXL->prepare_single_dir_cache(nFacing, *CncImgCurrentVPL,
+			F, L, H, fireAngle, VanillaShadow, 0.0f, 0.0f, use_voxel_depth_buffer, voxel_shadow_index, slopeIndex);
 	}
 }
 

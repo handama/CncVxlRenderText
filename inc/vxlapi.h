@@ -42,4 +42,7 @@ extern "C"
 	EXPORT bool WINAPI CncImgSetPhobosVoxelLighting(bool fixed, const float* source);
 	EXPORT void WINAPI CncImgSetVoxelDepthBuffer(bool enabled);
 	EXPORT void WINAPI CncImgSetVoxelShadowIndex(int index);
+
+	// Uses the Phobos pose for a YR terrain slope index (0 through 20) and the rules.ini FireAngle.
+	EXPORT bool WINAPI CncImgYRPrepareVXLCache(unsigned int nFacing, int F, int L, int H, int fireAngle, bool VanillaShadow, int slopeIndex);
 }

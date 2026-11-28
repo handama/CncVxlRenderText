@@ -342,7 +342,8 @@ bool vxlfile::prepare_single_dir_cache(
 	const float tilt_angle,
 	const float tilt_direction,
 	const bool depth,
-	const int shadow_index)
+	const int shadow_index,
+	const int slope_index)
 {
 	if (!is_loaded() || diridx >= direction_count || vplfile.section_count() == 0
 		|| !std::isfinite(tilt_angle) || !std::isfinite(tilt_direction))
@@ -361,7 +362,7 @@ bool vxlfile::prepare_single_dir_cache(
 #if defined(_MSC_VER) && defined(_M_IX86)
 	if (!legacy_lighting)
 	{
-		const yr_voxel::Pose pose { diridx, direction_count, F, L, H, fire_angle, tilt_angle, tilt_direction, depth };
+		const yr_voxel::Pose pose { diridx, direction_count, F, L, H, fire_angle, tilt_angle, tilt_direction, depth, slope_index };
 		yr_rendered = yr_voxel::render(_raw_body, _tailers, *_associated_hva, vplfile, pose, voxel_lighting, yr_frame);
 		cache_storage yr_shadow {};
 		if (yr_rendered && VanillaShadow
@@ -390,7 +391,8 @@ bool vxlfile::prepare_single_dir_cache(
 	d3dmatrix off, rotation, rotationY, rotationTilt;
 
 	float rotation_angle = float((diridx + direction_count / 2) % direction_count * D3DX_PI * 2.0 / direction_count);
-	float rotation_angle_fire = float(fire_angle / 64.0f * 90.0f / 360.0f * D3DX_PI * 2.0f);
+	const int fallback_fire_angle = slope_index >= 0 ? yr_voxel::phobos_fire_angle(fire_angle) : fire_angle;
+	float rotation_angle_fire = float(fallback_fire_angle / 64.0f * 90.0f / 360.0f * D3DX_PI * 2.0f);
 
 	D3DXMatrixTranslation(&off,
 		float(F * 30.0 * D3DX_SQRT2 / 256.0),
@@ -400,10 +402,13 @@ bool vxlfile::prepare_single_dir_cache(
 	D3DXMatrixRotationZ(&rotation, rotation_angle);
 	D3DXMatrixRotationY(&rotationY, rotation_angle_fire);
 
-	float sin_a = sinf(tilt_angle);
-	float cos_a = cosf(tilt_angle);
-	float sin_d = sinf(tilt_direction);
-	float cos_d = cosf(tilt_direction);
+	const auto ramp = yr_voxel::phobos_ramp_rotation(slope_index);
+	const float fallback_tilt = slope_index >= 0 ? ramp.pitch : tilt_angle;
+	const float fallback_direction = slope_index >= 0 ? float(D3DX_PI / 2.0) - ramp.heading : tilt_direction;
+	float sin_a = sinf(fallback_tilt);
+	float cos_a = cosf(fallback_tilt);
+	float sin_d = sinf(fallback_direction);
+	float cos_d = cosf(fallback_direction);
 	float c = cos_a;
 	float s = -sin_a;
 	float one_minus_c = 1.0f - c;
