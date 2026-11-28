@@ -33,7 +33,9 @@ public:
 	bool load(const std::string& filename);
 	bool load(const byte* buffer);
 	bool is_loaded();
+	size_t section_count() const;
 	vpl_section& operator[](size_t index);
+	const vpl_section& operator[](size_t index) const;
 	
 
 private:

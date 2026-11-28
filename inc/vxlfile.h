@@ -23,8 +23,9 @@ public:
 	bool load(const byte* buffer);
 	bool is_loaded();
 	size_t frame_count();
-	size_t section_count();
+	size_t section_count() const;
 	game_matrix& matrix(size_t frame, size_t section);
+	const game_matrix& matrix(size_t frame, size_t section) const;
 
 private:
 	char _signature[0x10];
@@ -111,6 +112,8 @@ public:
 	static constexpr size_t buffer_height = 256u;
 	static size_t direction_count; // modify this constant to generate all facings
 	static d3dvector reversed_light;
+	static void use_legacy_lighting();
+	static bool set_phobos_lighting(bool fixed, const float* source);
 
 	using cache_type = byte[buffer_height][buffer_width];
 	using zbuffer_type = float32_t[buffer_height][buffer_width];
@@ -128,6 +131,7 @@ public:
 	~vxlfile() = default;
 
 	void clear();
+	void clear_frames();
 	bool is_loaded();
 	bool load(const std::string& filename);
 	bool load(const byte* buffer);
@@ -142,7 +146,7 @@ public:
 
 	bool prepare_single_dir_cache(const size_t diridx, class vplfile& vplfile,
 		const int F, const int L, const int H, const int fire_angle = 0, const bool VanillaShadow = true,
-		const float tilt_angle = 0.0f, const float tilt_direction = 0.0f);
+		const float tilt_angle = 0.0f, const float tilt_direction = 0.0f, bool depth = false, int shadow_index = 0);
 	bool prepare_all_cache(class vplfile& vplfile, const int F, const int L, const int H);
 	cache_storage frame_cache(const size_t direction);
 	cache_storage shadow_cache(const size_t direction);
@@ -159,6 +163,9 @@ private:
 	std::vector<vxl_limb_header> _headers;
 	std::vector<vxl_limb_tailer> _tailers;
 	std::unique_ptr<hvafile> _associated_hva;
+#if defined(_MSC_VER) && defined(_M_IX86)
+	std::vector<byte> _raw_body;
+#endif
 
 	vertex_cache_vector _prepared_vertex;
 	cache_map_type _cache;

@@ -1,12 +1,45 @@
 #include "vxlfile.h"
 #include "normal_table.h"
 #include "vplfile.h"
+#include "yr_voxel.h"
+
+#include <limits>
 
 CLASSES_START
 
 size_t vxlfile::direction_count = 32u;
 
 d3dvector vxlfile::reversed_light = { 0.0f,1.0f,0.0f };
+
+#if defined(_MSC_VER) && defined(_M_IX86)
+namespace
+{
+	yr_voxel::Lighting voxel_lighting;
+	bool legacy_lighting = false;
+}
+#endif
+
+void vxlfile::use_legacy_lighting()
+{
+#if defined(_MSC_VER) && defined(_M_IX86)
+	legacy_lighting = true;
+#endif
+}
+
+bool vxlfile::set_phobos_lighting(bool fixed, const float* source)
+{
+#if defined(_MSC_VER) && defined(_M_IX86)
+	yr_voxel::Lighting settings { fixed };
+	if (source && std::isfinite(source[0]) && std::isfinite(source[1]) && std::isfinite(source[2]))
+		settings.source = std::array { source[0], source[1], source[2] };
+	const bool changed = legacy_lighting || settings != voxel_lighting;
+	legacy_lighting = false;
+	voxel_lighting = settings;
+	return changed;
+#else
+	return false;
+#endif
+}
 
 hvafile::hvafile() :_signature(),
 	_framecount(0),
@@ -53,8 +86,7 @@ bool hvafile::load(const byte* buffer)
 
 	clear();
 
-	byte* bytes = const_cast<byte*>(buffer);
-	size_t current_offset = 0;
+	const byte* bytes = buffer;
 	
 	memcpy(_signature, bytes, sizeof(_signature));
 	bytes += sizeof(_signature);
@@ -63,7 +95,10 @@ bool hvafile::load(const byte* buffer)
 	memcpy(&_sectioncount, bytes, sizeof(_sectioncount));
 	bytes += sizeof(_sectioncount);
 
-	_frame_matrices.resize(frame_count() * section_count());
+	const auto count = uint64_t(frame_count()) * section_count();
+	if (count == 0 || count > std::numeric_limits<size_t>::max() / sizeof(game_matrix))
+		return false;
+	_frame_matrices.resize(static_cast<size_t>(count));
 	memcpy(_frame_matrices.data(), bytes + section_count() * sizeof(_signature), _frame_matrices.size() * sizeof(game_matrix));
 
 	return true;
@@ -79,12 +114,17 @@ size_t hvafile::frame_count()
 	return _framecount;
 }
 
-size_t hvafile::section_count()
+size_t hvafile::section_count() const
 {
 	return _sectioncount;
 }
 
 game_matrix& hvafile::matrix(size_t frame, size_t section)
+{
+	return _frame_matrices[frame * section_count() + section];
+}
+
+const game_matrix& hvafile::matrix(size_t frame, size_t section) const
 {
 	return _frame_matrices[frame * section_count() + section];
 }
@@ -97,13 +137,22 @@ void vxlfile::clear()
 	_associated_hva.reset();
 
 	_prepared_vertex.clear();
+#if defined(_MSC_VER) && defined(_M_IX86)
+	_raw_body.clear();
+#endif
+	clear_frames();
+}
+
+void vxlfile::clear_frames()
+{
 	_cache.clear();
 	_shadow_cache.clear();
 }
 
 bool vxlfile::is_loaded()
 {
-	return !_body_data.empty() && _associated_hva;
+	return !_body_data.empty() && _associated_hva && _associated_hva->is_loaded()
+		&& _associated_hva->section_count() >= _body_data.size();
 }
 
 bool vxlfile::load(const std::string& filename)
@@ -129,10 +178,16 @@ bool vxlfile::load(const byte* buffer)
 		return false;
 
 	clear();
+	const auto fail = [this]() { clear(); return false; };
+	constexpr size_t header_size = offsetof(vxl_file_header, remap_start_index);
+	constexpr size_t palette_size = sizeof(vxl_file_header) - header_size;
+	static_assert(header_size == 32 && palette_size == 770);
+	static_assert(sizeof(vxl_limb_header) == 28 && sizeof(vxl_limb_tailer) == 92);
 
-	byte* floating_cur = const_cast<byte*>(buffer);
-
-	memcpy(&_fileheader, floating_cur, sizeof(_fileheader));
+	_fileheader = {};
+	memcpy(&_fileheader, buffer, header_size);
+	if (_fileheader._reserved != 0)
+		memcpy(reinterpret_cast<byte*>(&_fileheader) + header_size, buffer + header_size, palette_size);
 	for (color& color : _fileheader.internal_palette)
 	{
 		color.r <<= 2;
@@ -140,98 +195,102 @@ bool vxlfile::load(const byte* buffer)
 		color.b <<= 2;
 	}
 
-	size_t limb_count = _fileheader.limb_count;
+	const size_t limb_count = _fileheader.limb_count;
+	const uint64_t limb_offset = header_size + uint64_t(_fileheader._reserved) * palette_size;
+	const uint64_t body_offset = limb_offset + uint64_t(limb_count) * sizeof(vxl_limb_header);
+	const uint64_t tail_offset = body_offset + _fileheader.body_size;
+	if (limb_count == 0 || _fileheader._limb_count < limb_count || _fileheader.body_size == 0
+		|| tail_offset + uint64_t(_fileheader._limb_count) * sizeof(vxl_limb_tailer) > std::numeric_limits<size_t>::max())
+		return false;
+
+	const byte* body = buffer + size_t(body_offset);
+	const byte* tailers = buffer + size_t(tail_offset);
 	_body_data.resize(limb_count);
 	_headers.resize(limb_count);
 	_tailers.resize(limb_count);
-
-	floating_cur += sizeof(_fileheader);
-	memcpy(_headers.data(), floating_cur, limb_count * sizeof(vxl_limb_header));
-
-	floating_cur += limb_count * sizeof(vxl_limb_header) + _fileheader.body_size;
-	memcpy(_tailers.data(), floating_cur, limb_count * sizeof(vxl_limb_tailer));
-
-	floating_cur -= _fileheader.body_size;
-	for (size_t i = 0; i < limb_count; i++)
+	memcpy(_headers.data(), buffer + size_t(limb_offset), limb_count * sizeof(vxl_limb_header));
+	for (size_t i = 0; i < limb_count; ++i)
 	{
-		vxl_limb_header& current_header = _headers[i];
-		vxl_limb_tailer& current_tailer = _tailers[i];
-		vxl_limb& current_body = _body_data[i];
+		const auto limb_number = uint32_t(_headers[i].limb_number);
+		if (limb_number >= _fileheader._limb_count)
+			return fail();
+		auto& tailer = _tailers[i];
+		memcpy(&tailer, tailers + size_t(limb_number) * sizeof(vxl_limb_tailer), sizeof(vxl_limb_tailer));
+		const auto normal_mode = uint8_t(tailer.normal_type);
+		if (normal_mode > 4 || !tailer.xsize || !tailer.ysize || !tailer.zsize)
+			return fail();
 
-		size_t span_count = current_tailer.xsize * current_tailer.ysize;
-		current_body.span_data_blocks.resize(span_count);
-		current_body.span_ends.resize(span_count);
-		current_body.span_starts.resize(span_count);
+		const size_t span_count = tailer.xsize * tailer.ysize;
+		const size_t offset_bytes = span_count * sizeof(uint32_t);
+		if (uint64_t(tailer.span_start_offset) + offset_bytes > _fileheader.body_size
+			|| uint64_t(tailer.span_end_offset) + offset_bytes > _fileheader.body_size
+			|| tailer.span_data_offset > _fileheader.body_size)
+			return fail();
+		auto& limb = _body_data[i];
+		limb.span_data_blocks.resize(span_count);
+		limb.span_ends.resize(span_count);
+		limb.span_starts.resize(span_count);
+		memcpy(limb.span_starts.data(), body + tailer.span_start_offset, offset_bytes);
+		memcpy(limb.span_ends.data(), body + tailer.span_end_offset, offset_bytes);
 
-		byte* span_data_blocks = floating_cur + current_tailer.span_data_offset;
-		byte* span_start_data = floating_cur + current_tailer.span_start_offset;
-		byte* span_end_data = floating_cur + current_tailer.span_end_offset;
-
-		memcpy(current_body.span_starts.data(), span_start_data, span_count * sizeof(uint32_t));
-		memcpy(current_body.span_ends.data(), span_end_data, span_count * sizeof(uint32_t));
-
-		for (size_t n = 0; n < span_count; n++)
+		const byte* spans = body + tailer.span_data_offset;
+		const size_t span_bytes = _fileheader.body_size - tailer.span_data_offset;
+		const size_t voxel_bytes = normal_mode == 0 ? 1 : sizeof(voxel);
+		for (size_t n = 0; n < span_count; ++n)
 		{
-			span_data& current_span = current_body.span_data_blocks[n];
-			current_span.voxels_size = 0;
-			current_span.voxels.resize(current_tailer.zsize);
-			
-			if (current_body.span_starts[n] == 0xffffffffu || current_body.span_ends[n] == 0xffffffffu)
+			auto& span = limb.span_data_blocks[n];
+			span.voxels.resize(tailer.zsize);
+
+			const size_t start = limb.span_starts[n], end = limb.span_ends[n];
+			if (start == 0xffffffffu || end == 0xffffffffu)
 				continue;
+			if (start > end || end >= span_bytes)
+				return fail();
 
-			byte* current_span_data = span_data_blocks + current_body.span_starts[n];
-			byte* current_span_end = span_data_blocks + current_body.span_ends[n];
-
-			size_t current_vox_idx = 0;
-			byte skip_count, voxel_count, voxel_end;
-
-			do
+			size_t voxel_index = 0;
+			for (size_t p = start; p < end && voxel_index < span.voxels.size();)
 			{
-				skip_count = *current_span_data++;
-				voxel_count = *current_span_data++;
-				current_vox_idx += skip_count;
-
-				if (current_vox_idx >= current_span.voxels.size())
+				voxel_index += spans[p++];
+				const size_t count = spans[p++];
+				if (voxel_index >= span.voxels.size())
 					break;
-
-				if (voxel_count)
+				if (p > end || count * voxel_bytes > end - p)
+					return fail();
+				const size_t actual = std::min(count, span.voxels.size() - voxel_index);
+				for (size_t k = 0; k < actual; ++k)
 				{
-					size_t actual_count = voxel_count;
-					if (current_vox_idx + actual_count > current_span.voxels.size())
-						actual_count = current_span.voxels.size() - current_vox_idx;
-
-					memcpy(&current_span.voxels[current_vox_idx], current_span_data, actual_count * sizeof(voxel));
-					current_span_data += voxel_count * sizeof(voxel);
-				}			
-				current_vox_idx += voxel_count;
-				voxel_end = *current_span_data++;
-			} 			
-			while (current_span_data <= current_span_end);
-
-			for (size_t z = 0; z < current_tailer.zsize; z++)
-			{
-				if (current_span.voxels[z].color)
-					current_span.voxels_size++;
+					auto& point = span.voxels[voxel_index + k];
+					point.color = spans[p + k * voxel_bytes];
+					if (normal_mode != 0)
+						point.normal = spans[p + k * voxel_bytes + 1];
+					if (point.color)
+						++span.voxels_size;
+				}
+				voxel_index += count;
+				p += count * voxel_bytes + 1;
 			}
 		}
 	}
 
+#if defined(_MSC_VER) && defined(_M_IX86)
+	_raw_body.assign(body, body + _fileheader.body_size);
+#endif
 	return true;
-
 }
+
 
 bool vxlfile::load_hva(const std::string& filename)
 {
-	_associated_hva.reset();
+	clear_frames();
 	_associated_hva = std::make_unique<hvafile>(filename);
-	return _associated_hva->is_loaded();
+	return _associated_hva->is_loaded() && _associated_hva->section_count() >= _body_data.size();
 }
 
 bool vxlfile::load_hva(const byte* buffer)
 {
-	_associated_hva.reset();
+	clear_frames();
 	_associated_hva = std::make_unique<hvafile>(buffer);
-	return _associated_hva->is_loaded();
+	return _associated_hva->is_loaded() && _associated_hva->section_count() >= _body_data.size();
 }
 
 bool vxlfile::prepare_vertecies(const size_t limb)
@@ -281,29 +340,52 @@ bool vxlfile::prepare_single_dir_cache(
 	const int fire_angle,
 	const bool VanillaShadow,
 	const float tilt_angle,
-	const float tilt_direction)
+	const float tilt_direction,
+	const bool depth,
+	const int shadow_index)
 {
-	if (!is_loaded() || diridx >= direction_count)
+	if (!is_loaded() || diridx >= direction_count || vplfile.section_count() == 0
+		|| !std::isfinite(tilt_angle) || !std::isfinite(tilt_direction))
 		return false;
 
 	const rect buffer_view = { 0,0,buffer_width,buffer_height };
+	const auto store_frames = [this, diridx](cache_storage image, cache_storage shadow) {
+		if (_cache.size() != direction_count) _cache.resize(direction_count);
+		if (_shadow_cache.size() != direction_count) _shadow_cache.resize(direction_count);
+		_cache[diridx] = std::move(image);
+		_shadow_cache[diridx] = std::move(shadow);
+	};
 
-	std::unique_ptr<byte[]> cache(new byte[buffer_width * buffer_height]);
-	std::unique_ptr<byte[]> shadow_cache(new byte[buffer_width * buffer_height]);
-	std::unique_ptr<float[]> zbuffer(new float[buffer_width * buffer_height]);
-	std::unique_ptr<byte[]> zsrc(new byte[buffer_width * buffer_height]);
-	std::unique_ptr<float[]> fx(new float[buffer_width * buffer_height]);
-	std::unique_ptr<float[]> fy(new float[buffer_width * buffer_height]);
+	cache_storage yr_frame {};
+	bool yr_rendered = false;
+#if defined(_MSC_VER) && defined(_M_IX86)
+	if (!legacy_lighting)
+	{
+		const yr_voxel::Pose pose { diridx, direction_count, F, L, H, fire_angle, tilt_angle, tilt_direction, depth };
+		yr_rendered = yr_voxel::render(_raw_body, _tailers, *_associated_hva, vplfile, pose, voxel_lighting, yr_frame);
+		cache_storage yr_shadow {};
+		if (yr_rendered && VanillaShadow
+			&& yr_voxel::render_shadow(_raw_body, _tailers, *_associated_hva, pose, shadow_index, yr_shadow))
+		{
+			store_frames(std::move(yr_frame), std::move(yr_shadow));
+			return true;
+		}
+	}
+#endif
 
-	if (!cache || !shadow_cache || !zbuffer || !zsrc || !fx || !fy)
-		return false;
-
-	memset(cache.get(), 0, buffer_width * buffer_height);
-	memset(shadow_cache.get(), 0, buffer_width * buffer_height);
-	memset(zsrc.get(), 0, buffer_width * buffer_height);
-	std::fill_n(zbuffer.get(), buffer_width * buffer_height, std::numeric_limits<float>::max());
-	std::fill_n(fx.get(), buffer_width * buffer_height, 0.0f);
-	std::fill_n(fy.get(), buffer_width * buffer_height, 0.0f);
+	constexpr size_t pixel_count = buffer_width * buffer_height;
+	auto shadow_cache = std::make_unique<byte[]>(pixel_count);
+	std::unique_ptr<byte[]> cache, zsrc;
+	std::unique_ptr<float[]> zbuffer, fx;
+	if (!yr_rendered)
+	{
+		cache = std::make_unique<byte[]>(pixel_count);
+		zsrc = std::make_unique<byte[]>(pixel_count);
+		zbuffer = std::make_unique_for_overwrite<float[]>(pixel_count);
+		std::fill_n(zbuffer.get(), pixel_count, std::numeric_limits<float>::max());
+		fx = std::make_unique<float[]>(pixel_count);
+		D3DXVec3Normalize(&reversed_light, &reversed_light);
+	}
 
 	d3dmatrix off, rotation, rotationY, rotationTilt;
 
@@ -352,8 +434,6 @@ bool vxlfile::prepare_single_dir_cache(
 		for (size_t i = 0; i < limb_count(); i++)
 			prepare_vertecies(i);
 	}
-
-	D3DXVec3Normalize(&reversed_light, &reversed_light);
 
 	float min_bound_z = 256.0f;
 	for (size_t l = 0; l < limb_count(); l++)
@@ -411,30 +491,23 @@ bool vxlfile::prepare_single_dir_cache(
 			rotationTilt;
 
 		auto* normal_table = normal::normal_table_directory[(uint8_t)t.normal_type];
-
 		uint8_t normalLightIndex[256];
-
-		for (int i = 0; i < 256; i++)
+		if (!yr_rendered && normal_table)
 		{
-			D3DXVECTOR3 n;
-			D3DXVec3TransformNormal(&n, &normal_table[i], &result);
-			D3DXVec3Normalize(&n, &n);
+			for (int i = 0; i < 256; i++)
+			{
+				D3DXVECTOR3 n;
+				D3DXVec3TransformNormal(&n, &normal_table[i], &result);
+				D3DXVec3Normalize(&n, &n);
 
-			float dot = n.x * reversed_light.x +
-				n.y * reversed_light.y +
-				n.z * reversed_light.z;
-
-			dot = std::clamp(dot, -1.0f, 1.0f);
-
-			float angle = acosf(dot);
-
-			int idx;
-			if (angle >= D3DX_PI / 2.0f)
-				idx = 0;
-			else
-				idx = 31 - int(angle / (D3DX_PI / 2.0f) * 32.0f);
-
-			normalLightIndex[i] = (uint8_t)idx;
+				float dot = n.x * reversed_light.x +
+					n.y * reversed_light.y +
+					n.z * reversed_light.z;
+				dot = std::clamp(dot, -1.0f, 1.0f);
+				const float angle = acosf(dot);
+				const int idx = angle >= D3DX_PI / 2.0f ? 0 : 31 - int(angle / (D3DX_PI / 2.0f) * 32.0f);
+				normalLightIndex[i] = uint8_t(std::min(size_t(idx), vplfile.section_count() - 1));
+			}
 		}
 
 		for (auto& vertex : vertex_cache)
@@ -459,31 +532,22 @@ bool vxlfile::prepare_single_dir_cache(
 				result.m[2][2] * v.z +
 				result.m[3][2];
 
-			D3DXVECTOR3 pos{ px, py, pz };
-
-			D3DXVECTOR3 sp = math::fructum_transformation(buffer_view, pos);
-
-			int x = (int)sp.x;
-			int y = (int)sp.y;
-
-			if ((unsigned)x < buffer_width && (unsigned)y < buffer_height)
+			if (!yr_rendered)
 			{
-				byte* cache_row = &cache[y * buffer_width];
-				float* z_row = &zbuffer[y * buffer_width];
+				const D3DXVECTOR3 sp = math::fructum_transformation(buffer_view, { px, py, pz });
+				const int x = int(sp.x);
+				const int y = int(sp.y);
 
-				float z = sp.z;
-
-				if (vertex.voxel.color && z >= 0.0f)
+				if ((unsigned)x < buffer_width && (unsigned)y < buffer_height && sp.z >= 0.0f)
 				{
-					if (z < z_row[x])
+					const size_t offset = y * buffer_width + x;
+					if (sp.z < zbuffer[offset])
 					{
-						z_row[x] = z;
-						zsrc[y * buffer_width + x] = static_cast<byte>(vertex.position.z);
-						fx[y * buffer_width + x] = sp.x;
-						fy[y * buffer_width + x] = sp.y;
-
-						uint8_t lightIdx = normalLightIndex[vertex.voxel.normal];
-						cache_row[x] = vplfile[lightIdx][vertex.voxel.color];
+						zbuffer[offset] = sp.z;
+						zsrc[offset] = static_cast<byte>(vertex.position.z);
+						fx[offset] = sp.x;
+						const auto color = vertex.voxel.color;
+						cache[offset] = normal_table ? vplfile[normalLightIndex[vertex.voxel.normal]][color] : color;
 
 						xl = std::min(xl, x);
 						xh = std::max(xh, x);
@@ -629,29 +693,23 @@ bool vxlfile::prepare_single_dir_cache(
 		}
 	};
 
-	repair_artifacts(cache.get(), zsrc.get(), fx.get(), xl, xh, yl, yh, buffer_width);
-	repair_shadow(shadow_cache.get(), sxl, sxh, syl, syh, buffer_width);
+	const auto clip = [](const byte* buffer, int left, int top, int right, int bottom) -> cache_storage {
+		if (left > right || top > bottom)
+			return {};
+		const int width = right - left + 1;
+		auto frame = std::make_shared_for_overwrite<byte[]>(width * (bottom - top + 1));
+		for (int y = top; y <= bottom; ++y)
+			memcpy(&frame[(y - top) * width], &buffer[y * buffer_width + left], width);
+		return { std::move(frame), { left, top, right + 1, bottom + 1 } };
+	};
 
-	size_t width = xh - xl + 1;
-	size_t height = yh - yl + 1;
+	if (!yr_rendered && xl <= xh && yl <= yh)
+		repair_artifacts(cache.get(), zsrc.get(), fx.get(), xl, xh, yl, yh, buffer_width);
+	if (sxl <= sxh && syl <= syh)
+		repair_shadow(shadow_cache.get(), sxl, sxh, syl, syh, buffer_width);
 
-	size_t sw = sxh - sxl + 1;
-	size_t sh = syh - syl + 1;
-
-	cache_frame clip(new byte[width * height]);
-	cache_frame clip_shadow(new byte[sw * sh]);
-
-	for (int y = yl; y <= yh; y++)
-		memcpy(&clip[(y - yl) * width], &cache[y * buffer_width + xl], width);
-
-	for (int y = syl; y <= syh; y++)
-		memcpy(&clip_shadow[(y - syl) * sw], &shadow_cache[y * buffer_width + sxl], sw);
-
-	if (_cache.empty()) _cache.resize(direction_count);
-	if (_shadow_cache.empty()) _shadow_cache.resize(direction_count);
-
-	_cache[diridx] = { clip, { xl,yl,xh + 1,yh + 1 } };
-	_shadow_cache[diridx] = { clip_shadow, { sxl,syl,sxh + 1,syh + 1 } };
+	store_frames(yr_rendered ? std::move(yr_frame) : clip(cache.get(), xl, yl, xh, yh),
+		clip(shadow_cache.get(), sxl, syl, sxh, syh));
 
 	return true;
 }
@@ -669,7 +727,7 @@ bool vxlfile::prepare_all_cache(vplfile& vplfile, const int F, const int L, cons
 
 vxlfile::cache_storage vxlfile::frame_cache(const size_t direction)
 {
-	cache_storage result;
+	cache_storage result {};
 	if (direction >= _cache.size())
 		return result;
 	return _cache[direction];
@@ -677,7 +735,7 @@ vxlfile::cache_storage vxlfile::frame_cache(const size_t direction)
 
 vxlfile::cache_storage vxlfile::shadow_cache(const size_t direction)
 {
-	cache_storage result;
+	cache_storage result {};
 	if (direction >= _shadow_cache.size())
 		return result;
 	return _shadow_cache[direction];

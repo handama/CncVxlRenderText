@@ -37,4 +37,9 @@ extern "C"
 	EXPORT void WINAPI CncImgClearCurrentVXL();
 	EXPORT bool WINAPI CncImgIsVXLLoaded();
 	EXPORT bool WINAPI CncImgIsVPLLoaded();
+
+	// A null source selects the original YR light. Returns true if settings changed.
+	EXPORT bool WINAPI CncImgSetPhobosVoxelLighting(bool fixed, const float* source);
+	EXPORT void WINAPI CncImgSetVoxelDepthBuffer(bool enabled);
+	EXPORT void WINAPI CncImgSetVoxelShadowIndex(int index);
 }

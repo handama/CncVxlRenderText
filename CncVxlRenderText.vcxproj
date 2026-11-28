@@ -162,6 +162,16 @@
     <ClCompile Include="src\tmpfile.cpp" />
     <ClCompile Include="src\vplfile.cpp" />
     <ClCompile Include="src\vxlfile.cpp" />
+    <ClCompile Include="src\yr_voxel.cpp">
+      <FloatingPointModel Condition="'$(Platform)'=='Win32'">Strict</FloatingPointModel>
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">NoExtensions</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization Condition="'$(Platform)'=='Win32'">false</WholeProgramOptimization>
+    </ClCompile>
+    <ClCompile Include="src\yr_voxel_lighting.cpp">
+      <FloatingPointModel Condition="'$(Platform)'=='Win32'">Precise</FloatingPointModel>
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization Condition="'$(Platform)'=='Win32'">false</WholeProgramOptimization>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="inc\com_ptr.h" />
@@ -181,6 +191,8 @@
     <ClInclude Include="inc\vplfile.h" />
     <ClInclude Include="inc\vxlfile.h" />
     <ClInclude Include="inc\vxlapi.h" />
+    <ClInclude Include="inc\yr_voxel.h" />
+    <ClInclude Include="inc\yr_voxel_tables.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

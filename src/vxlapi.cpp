@@ -1,5 +1,29 @@
 #include <vxlapi.h>
 
+namespace
+{
+	bool use_voxel_depth_buffer = false;
+	int voxel_shadow_index = 0;
+
+	bool copy_image_data(const thomas::vxlfile::cache_storage& frame, unsigned char** buffer)
+	{
+		if (!buffer)
+			return false;
+		*buffer = nullptr;
+		if (!frame.cache)
+			return false;
+
+		const auto& bounds = frame.frame_bound;
+		const auto size = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
+		auto copy = static_cast<unsigned char*>(CncImgMalloc(size));
+		if (!copy)
+			return false;
+		memcpy(copy, frame.cache.get(), size);
+		*buffer = copy;
+		return true;
+	}
+}
+
 extern "C"
 {
 	thomas::vxlfile* CncImgCurrentVXL = nullptr;
@@ -29,6 +53,8 @@ extern "C"
 
 	void WINAPI CncImgSetMaxFacing(unsigned int nFacingCount)
 	{
+		if (CncImgCurrentVXL && nFacingCount != thomas::vxlfile::direction_count)
+			CncImgCurrentVXL->clear_frames();
 		thomas::vxlfile::direction_count = nFacingCount;
 	}
 
@@ -39,6 +65,8 @@ extern "C"
 
 	bool WINAPI CncImgLoadVPLFile(const unsigned char* pBuffer)
 	{
+		if (CncImgCurrentVXL)
+			CncImgCurrentVXL->clear_frames();
 		return CncImgCurrentVPL->load(pBuffer);
 	}
 
@@ -54,7 +82,8 @@ extern "C"
 
 	bool WINAPI CncImgPrepareVXLCache(unsigned int nFacing, int F, int L, int H, int fireAngle, bool VanillaShadow, float tiltAngle, float tiltDirection)
 	{
-		return CncImgCurrentVXL->prepare_single_dir_cache(nFacing, *CncImgCurrentVPL, F, L, H, fireAngle, VanillaShadow, tiltAngle, tiltDirection);
+		return CncImgCurrentVXL->prepare_single_dir_cache(nFacing, *CncImgCurrentVPL,
+			F, L, H, fireAngle, VanillaShadow, tiltAngle, tiltDirection, use_voxel_depth_buffer, voxel_shadow_index);
 	}
 
 	int WINAPI CncImgGetImageWidth(unsigned int nFacing)
@@ -87,15 +116,7 @@ extern "C"
 
 	bool WINAPI CncImgGetImageData(unsigned int nFacing, unsigned char** ppBuffer)
 	{
-		if (!ppBuffer)
-			return false;
-
-		int w, h;
-		CncImgGetImageSize(nFacing, &w, &h);
-		*ppBuffer = (unsigned char*)CncImgMalloc(w * h);
-		memcpy(*ppBuffer, CncImgCurrentVXL->frame_cache(nFacing).cache.get(), w * h);
-
-		return true;
+		return copy_image_data(CncImgCurrentVXL->frame_cache(nFacing), ppBuffer);
 	}
 
 	void WINAPI CncImgGetShadowImageFrame(unsigned int nFacing, int* width, int* height, int* x, int* y)
@@ -117,19 +138,14 @@ extern "C"
 	}
 	bool WINAPI CncImgGetShadowImageData(unsigned int nFacing, unsigned char** ppBuffer)
 	{
-		if (!ppBuffer)
-			return false;
-
-		int w, h;
-		CncImgGetShadowImageSize(nFacing, &w, &h);
-		*ppBuffer = (unsigned char*)CncImgMalloc(w * h);
-		memcpy(*ppBuffer, CncImgCurrentVXL->shadow_cache(nFacing).cache.get(), w * h);
-
-		return true;
+		return copy_image_data(CncImgCurrentVXL->shadow_cache(nFacing), ppBuffer);
 	}
 	void WINAPI CncImgSetLightingSource(float x, float y, float z)
 	{
 		thomas::vxlfile::reversed_light = { x,y,z };
+		thomas::vxlfile::use_legacy_lighting();
+		if (CncImgCurrentVXL)
+			CncImgCurrentVXL->clear_frames();
 	}
 
 	void WINAPI CncImgClearCurrentVXL()
@@ -145,6 +161,28 @@ extern "C"
 	bool WINAPI CncImgIsVPLLoaded()
 	{
 		return CncImgCurrentVPL->is_loaded();
+	}
+
+	bool WINAPI CncImgSetPhobosVoxelLighting(bool fixed, const float* source)
+	{
+		const bool changed = thomas::vxlfile::set_phobos_lighting(fixed, source);
+		if (changed && CncImgCurrentVXL)
+			CncImgCurrentVXL->clear_frames();
+		return changed;
+	}
+
+	void WINAPI CncImgSetVoxelDepthBuffer(bool enabled)
+	{
+		if (use_voxel_depth_buffer != enabled && CncImgCurrentVXL)
+			CncImgCurrentVXL->clear_frames();
+		use_voxel_depth_buffer = enabled;
+	}
+
+	void WINAPI CncImgSetVoxelShadowIndex(int index)
+	{
+		if (voxel_shadow_index != index && CncImgCurrentVXL)
+			CncImgCurrentVXL->clear_frames();
+		voxel_shadow_index = index;
 	}
 }
 

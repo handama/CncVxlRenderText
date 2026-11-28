@@ -48,6 +48,12 @@
     <ClCompile Include="src\vxlapi.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="src\yr_voxel.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\yr_voxel_lighting.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="inc\com_ptr.h">
@@ -99,6 +105,12 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="inc\vxlapi.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="inc\yr_voxel.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="inc\yr_voxel_tables.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

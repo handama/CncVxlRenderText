@@ -73,9 +73,19 @@ bool vplfile::is_loaded()
 	return _sections.operator bool();
 }
 
+size_t vplfile::section_count() const
+{
+	return _sections ? _fileheader.section_count : 0;
+}
+
 vplfile::vpl_section& vplfile::operator[](size_t index)
 {
 	// assert(index < _fileheader.section_count);
+	return _sections[index];
+}
+
+const vplfile::vpl_section& vplfile::operator[](size_t index) const
+{
 	return _sections[index];
 }
 
