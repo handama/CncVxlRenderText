@@ -238,15 +238,15 @@ bool vxlfile::load(const byte* buffer)
 		const size_t voxel_bytes = normal_mode == 0 ? 1 : sizeof(voxel);
 		for (size_t n = 0; n < span_count; ++n)
 		{
-			auto& span = limb.span_data_blocks[n];
-			span.voxels.resize(tailer.zsize);
-
 			const size_t start = limb.span_starts[n], end = limb.span_ends[n];
 			if (start == 0xffffffffu || end == 0xffffffffu)
 				continue;
 			if (start > end || end >= span_bytes)
 				return fail();
 
+			// Empty columns have no payload and read back as transparent.
+			auto& span = limb.span_data_blocks[n];
+			span.voxels.resize(tailer.zsize);
 			size_t voxel_index = 0;
 			for (size_t p = start; p < end && voxel_index < span.voxels.size();)
 			{
@@ -308,9 +308,10 @@ bool vxlfile::prepare_vertecies(const size_t limb)
 	{
 		for (uint32_t y = 0; y < first_tailer.ysize; y++)
 		{
-			for (uint32_t z = 0; z < first_tailer.zsize; z++)
+			const auto& column = _body_data[limb].span_data_blocks[y * first_tailer.xsize + x];
+			for (size_t z = 0; z < column.voxels.size(); ++z)
 			{
-				voxel vox = voxel_rh(limb, x, y, z);
+				const voxel vox = column.voxels[z];
 				
 				if (vox.color)
 				{
@@ -601,40 +602,21 @@ bool vxlfile::prepare_single_dir_cache(
 	// touched: its empty pixels have empty neighbours.
 	auto repair_artifacts = [](byte* buf, const byte* zsrc, const float* fx, int xl, int xh, int yl, int yh, int width)
 	{
-		const int bw = xh - xl + 1;
-		const int bh = yh - yl + 1;
-		std::vector<byte> orig(bw * bh);
-		std::vector<byte> zorig(bw * bh);
-		std::vector<float> fxorig(bw * bh);
-		for (int y = yl; y <= yh; y++)
+		// The repair kernel only reads horizontal neighbours. Snapshot the
+		// original colors of this row, keeping depth and coordinates read-only.
+		byte original[buffer_width];
+		for (int y = yl; y <= yh; ++y)
 		{
-			memcpy(&orig[(y - yl) * bw], &buf[y * width + xl], bw);
-			memcpy(&zorig[(y - yl) * bw], &zsrc[y * width + xl], bw);
-			memcpy(&fxorig[(y - yl) * bw], &fx[y * width + xl], bw * sizeof(float));
-		}
+			byte* row = buf + y * width;
+			const byte* depths = zsrc + y * width;
+			const float* positions = fx + y * width;
+			memcpy(original + xl, row + xl, xh - xl + 1);
 
-		auto at = [&](int x, int y) -> byte
-		{
-			return orig[(y - yl) * bw + (x - xl)];
-		};
-		auto zat = [&](int x, int y) -> byte
-		{
-			return zorig[(y - yl) * bw + (x - xl)];
-		};
-		auto fxat = [&](int x, int y) -> float
-		{
-			return fxorig[(y - yl) * bw + (x - xl)];
-		};
-
-		for (int y = yl; y <= yh; y++)
-		{
-			for (int x = xl; x <= xh; x++)
+			for (int x = xl + 1; x < xh; ++x)
 			{
-				if (x == xl || x == xh) continue;
-
-				byte z = zat(x, y);
-				byte l = zat(x - 1, y);
-				byte r = zat(x + 1, y);
+				byte z = depths[x];
+				byte l = depths[x - 1];
+				byte r = depths[x + 1];
 
 				if (l == 0 || r == 0 || l != r) continue;
 				if (z == l) continue;
@@ -643,7 +625,7 @@ bool vxlfile::prepare_single_dir_cache(
 				if (z == 0)
 				{
 					// empty pixel: no voxel of its own exists, fill with a neighbour colour
-					buf[y * width + x] = at(x - 1, y);
+					row[x] = original[x - 1];
 					continue;
 				}
 
@@ -654,9 +636,8 @@ bool vxlfile::prepare_single_dir_cache(
 				for (int dx = -1; dx <= 1; dx += 2)
 				{
 					int nx = x + dx;
-					if (zat(nx, y) == 0) continue;
-					float d_here = std::fabs(fxat(nx, y) - (float)x);
-					float d_own = std::fabs(fxat(nx, y) - (float)nx);
+					float d_here = std::fabs(positions[nx] - (float)x);
+					float d_own = std::fabs(positions[nx] - (float)nx);
 					if (d_here < d_own && (src == -1 || d_here < best))
 					{
 						src = nx;
@@ -664,9 +645,9 @@ bool vxlfile::prepare_single_dir_cache(
 					}
 				}
 				if (src != -1)
-					buf[y * width + x] = at(src, y);
+					row[x] = original[src];
 				else
-					buf[y * width + x] = at(x - 1, y); // no voxel belongs here: fall back to neighbour colour
+					row[x] = original[x - 1]; // no voxel belongs here: fall back to neighbour colour
 			}
 		}
 	};
@@ -675,25 +656,16 @@ bool vxlfile::prepare_single_dir_cache(
 	// both shadowed (same quantization skip as the model).
 	auto repair_shadow = [](byte* buf, int xl, int xh, int yl, int yh, int width)
 	{
-		const int bw = xh - xl + 1;
-		const int bh = yh - yl + 1;
-		std::vector<byte> orig(bw * bh);
-		for (int y = yl; y <= yh; y++)
-			memcpy(&orig[(y - yl) * bw], &buf[y * width + xl], bw);
-
-		auto at = [&](int x, int y) -> byte
+		for (int y = yl; y <= yh; ++y)
 		{
-			return orig[(y - yl) * bw + (x - xl)];
-		};
-
-		for (int y = yl; y <= yh; y++)
-		{
-			for (int x = xl; x <= xh; x++)
+			byte* row = buf + y * width;
+			byte left = row[xl];
+			for (int x = xl + 1; x < xh; ++x)
 			{
-				if (x == xl || x == xh) continue;
-				if (at(x, y)) continue;
-				if (at(x - 1, y) && at(x + 1, y))
-					buf[y * width + x] = 1;
+				// Retain the original neighbour, never a newly filled pixel.
+				const byte current = row[x];
+				row[x] = current | (left & row[x + 1]);
+				left = current;
 			}
 		}
 	};
@@ -778,7 +750,8 @@ voxel vxlfile::voxel_rh(size_t limb, uint32_t x, uint32_t y, uint32_t z)
 	if (x >= tailer.xsize || y >= tailer.ysize || z >= tailer.zsize)
 		return result;
 
-	return body.span_data_blocks[y * tailer.xsize + x].voxels[z];
+	const auto& column = body.span_data_blocks[y * tailer.xsize + x].voxels;
+	return column.empty() ? result : column[z];
 }
 
 void vxlfile::print_info()

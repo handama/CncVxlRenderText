@@ -254,7 +254,9 @@ namespace
 		return value;
 	}
 
-	void raster(const ProjectedLimb& projected, const Vec& center, bool depth, const LightRows& light,
+	// Depth mode also determines the packed-coordinate carry and pixel footprint.
+	template<bool depth>
+	void raster(const ProjectedLimb& projected, const Vec& center, const LightRows& light,
 		std::span<const byte> body, std::vector<byte>& indices, std::vector<byte>& depths)
 	{
 		const auto& limb = *projected.limb;
@@ -382,15 +384,23 @@ namespace
 		if (start_x >= end_x || start_y >= end_y)
 			return {};
 		rect bounds { end_x, end_y, start_x, start_y };
+		// Only the first and last non-transparent pixels can expand a row's bounds.
 		for (int row = start_y; row < end_y; ++row)
-			for (int col = start_x; col < end_x; ++col)
-				if (indices[row * buffer_size + col] != 0)
-				{
-					bounds.left = std::min(bounds.left, col);
-					bounds.top = std::min(bounds.top, row);
-					bounds.right = std::max(bounds.right, col + 1);
-					bounds.bottom = std::max(bounds.bottom, row + 1);
-				}
+		{
+			const byte* pixels = indices.data() + row * buffer_size;
+			int left = start_x;
+			while (left < end_x && !pixels[left])
+				++left;
+			if (left == end_x)
+				continue;
+			int right = end_x;
+			while (!pixels[right - 1])
+				--right;
+			bounds.left = std::min(bounds.left, left);
+			bounds.right = std::max(bounds.right, right);
+			bounds.top = std::min(bounds.top, row);
+			bounds.bottom = row + 1;
+		}
 
 		if (bounds.left >= bounds.right || bounds.top >= bounds.bottom)
 			return {};
@@ -473,10 +483,10 @@ bool render(std::span<const byte> body, std::span<const vxl_limb_tailer> limbs,
 	{
 		if (pose.depth)
 			for (auto i = queue.rbegin(); i != queue.rend(); ++i)
-				raster(*i, center, true, light, body, indices, depths);
+				raster<true>(*i, center, light, body, indices, depths);
 		else
 			for (const auto& limb : queue)
-				raster(limb, center, false, light, body, indices, depths);
+				raster<false>(limb, center, light, body, indices, depths);
 	}
 	catch (const InvalidSpan&)
 	{
